@@ -54,5 +54,10 @@ mcpslim assumes the client is trusted and the upstream server is not. It does
 not protect against a malicious local user with the same account, who can edit
 the config or the lockfile directly.
 
+Sandboxing is required by default in development builds. Upstream processes
+receive runtime variables such as `PATH` and locale, along with values explicitly
+passed by the caller. Linux masks credential paths and root workspace `.env`
+files present at startup.
+
 The lockfile is a change detector, not a signature: it stops silent drift, not
 a determined attacker with write access to `mcpslim.lock`.

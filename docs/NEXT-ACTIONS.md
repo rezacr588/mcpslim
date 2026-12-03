@@ -1,17 +1,17 @@
 # Next actions — mcpslim
 
-Updated 2026-11-26. State: `v0.1.0` shipped, CI/lint/CodeQL green, 96.5%
-token reduction measured on a synthetic 29-tool fixture. Work below is ordered
-by dependency, not by size.
+`v0.1.0` shipped on 2026-11-26. The current 30-tool fixture measures a 96.6%
+reduction in initial tool catalog JSON. See [the claims ledger](claims.md)
+for evidence and benchmark scope.
 
 ## P0 — before asking for stars
 
 | # | Action | Acceptance criteria | Why |
 | --- | --- | --- | --- |
 | 1 | **Session ROI receipt.** On session close, print one stderr line with estimated prompt tokens saved, hydration count, drift blocks and sandbox denials. | `mcpslim: saved ~X prompt tokens (-Y%) \| hydrated N tools \| 0 drift alerts \| 1 sandbox denial`. Integration test asserts the line after a wrapped session. Methodology for the token estimate in `docs/claims.md`. | It is the viral loop in the proposal. Every user gets something worth screenshotting. |
-| 2 | **15-second demo GIF.** Record with Charm `vhs`: left, five servers' schemas disappear behind `search_tools`; right, a tool tries `~/.ssh/id_rsa` and is killed by Seatbelt. | `docs/demo.tape` and `docs/demo.gif` committed; GIF above the fold in `README.md`; under 5 MB. | Dev tools convert far better with a visual than with prose. |
+| 2 | **15-second demo GIF.** Record a search, a successful tool call and an attempt to read a dummy `.env` blocked by Seatbelt. | `docs/demo.tape` and `docs/demo.gif` in the repo and the demo visible in `README.md`. | Readers can see the behavior before installing. |
 | 3 | **Reproducible benchmark command.** Turn `TestSchemaTokenReduction` into `mcpslim bench` over 10 real public MCP servers. | `make bench` writes `docs/benchmarks.md`: per-server tool count, baseline/exposed tokens, % saved, p50/p99 routing overhead, commit hash. `docs/claims.md` moves the relevant rows to *measured*. | A named, reproducible number survives HN scrutiny; an uncited percentage does not. |
-| 4 | **Client compatibility matrix.** Run `mcpslim wrap` under Claude Code, OpenCode, Gemini CLI and Cursor. | Table in `docs/clients.md`: who honours `notifications/tools/list_changed`, who needs the fixed-top-k fallback, who needs a config shape not yet supported by `init`. | Hydration is invisible to clients that ignore the notification; know before launch. |
+| 4 | **Client compatibility matrix.** Run `mcpslim wrap` under Claude Code, OpenCode, Gemini CLI and Cursor. | Record which client versions refresh the tool list during a turn and which work with `--all-tools`. | Users can choose a mode supported by their client. |
 
 ## P1 — launch sequence (48 hours after P0)
 
@@ -28,7 +28,7 @@ by dependency, not by size.
 | --- | --- | --- |
 | 9 | **Default-deny Seatbelt profile** behind `--strict-sandbox`, with an explicit allowlist for dyld, sockets and the workspace. | Real test proves an unlisted path is denied; existing deny-list stays the default until the strict profile passes the fixture suite. |
 | 10 | **Native Linux Landlock** path when kernel ≥5.13, with bubblewrap fallback and a clear warning when neither works. | CI on Ubuntu exercises the fallback; a Linux test proves a credential path is denied. |
-| 11 | **`mcpslim init restore`.** Restore from the timestamped backup in one command. | Test: rewrite, restore, byte-identical config. |
+| 11 | **`mcpslim init restore`.** Implemented in the development build. | The migration test checks preserved entries, private backups and byte-identical restore. |
 | 12 | **Collision and refresh tests.** Two servers exposing the same tool name; an upstream `list_changed` causing re-index and drift block. | Tests in `internal/gateway`, `-race` clean. |
 | 13 | **Prompt-cache measurement.** Compare cache-adjusted cost with and without hydration on a real client. | Result recorded in `docs/claims.md`; hydration disabled by default if it loses. |
 

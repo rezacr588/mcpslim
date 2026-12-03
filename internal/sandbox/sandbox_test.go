@@ -33,9 +33,52 @@ func TestProfileDeniesCredentialsAndEnv(t *testing.T) {
 
 func TestWrapWithoutSandboxIsIdentity(t *testing.T) {
 	argv := []string{"echo", "hi"}
-	got, _ := Wrap(argv, Policy{Enabled: false})
-	if len(got) != 2 || got[0] != "echo" {
-		t.Fatalf("got %v", got)
+	got, mode, err := Wrap(argv, Policy{Enabled: false})
+	if err != nil || mode != "disabled" || len(got) != 2 || got[0] != "echo" {
+		t.Fatalf("wrap = %v, %q, %v", got, mode, err)
+	}
+	if _, _, err := Wrap(argv, Policy{DenyNetwork: true}); err == nil {
+		t.Fatal("accepted a network restriction without sandboxing")
+	}
+}
+
+func TestLinuxWrapRequiresBubblewrap(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	t.Setenv("PATH", t.TempDir())
+	got, _, err := Wrap([]string{"example-command"}, Policy{Enabled: true, Home: t.TempDir(), Workspace: t.TempDir()})
+	if len(got) != 0 || err == nil || !strings.Contains(err.Error(), "requires bubblewrap") {
+		t.Fatalf("wrap = %v, %v", got, err)
+	}
+}
+
+func TestBubblewrapMasksCredentialsAndEnvFiles(t *testing.T) {
+	userDir, workspaceDir := resolve(t.TempDir()), resolve(t.TempDir())
+	ssh := filepath.Join(userDir, ".ssh")
+	if err := os.Mkdir(ssh, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	netrc, env := filepath.Join(userDir, ".netrc"), filepath.Join(workspaceDir, ".env.local")
+	for _, path := range []string{netrc, env} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argv, err := bubblewrap("bwrap", []string{"example-command"}, Policy{Home: userDir, Workspace: workspaceDir, DenyNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(argv, "\x00")
+	for _, want := range []string{
+		"--tmpfs\x00" + ssh,
+		"--ro-bind\x00/dev/null\x00" + netrc,
+		"--ro-bind\x00/dev/null\x00" + env,
+		"--unshare-net\x00--\x00example-command",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("bubblewrap command missing %q in %q", want, argv)
+		}
 	}
 }
 

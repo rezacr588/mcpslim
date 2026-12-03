@@ -3,6 +3,8 @@
 package sandbox
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,50 +34,86 @@ func DefaultDenyPaths(home string) []string {
 	}
 }
 
-// Wrap returns argv prefixed with the platform sandbox, or argv unchanged when
-// sandboxing is unavailable. The second return value is a human-readable note
-// explaining a fallback ("" when the sandbox was applied).
-func Wrap(argv []string, p Policy) ([]string, string) {
-	if !p.Enabled || len(argv) == 0 {
-		return argv, ""
+// Wrap returns the command and its isolation mode. When isolation is enabled,
+// a missing backend is a startup error.
+func Wrap(argv []string, p Policy) ([]string, string, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, "", errors.New("no upstream command")
 	}
-	if p.Workspace == "" {
-		p.Workspace, _ = os.Getwd()
+	if !p.Enabled {
+		if p.DenyNetwork {
+			return nil, "", errors.New("network restriction requires an enabled sandbox")
+		}
+		return argv, "disabled", nil
 	}
+	workspace, err := filepath.Abs(p.Workspace)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve sandbox workspace: %w", err)
+	}
+	p.Workspace = resolve(workspace)
 	if p.Home == "" {
-		p.Home, _ = os.UserHomeDir()
+		p.Home, err = os.UserHomeDir()
+		if err != nil {
+			return nil, "", fmt.Errorf("resolve home directory for sandbox: %w", err)
+		}
 	}
 	switch runtime.GOOS {
 	case "darwin":
 		exe := "/usr/bin/sandbox-exec"
 		if _, err := os.Stat(exe); err != nil {
-			return argv, "sandbox-exec not found; running without a sandbox"
+			return nil, "", fmt.Errorf("Seatbelt sandbox requires %s: %w", exe, err)
 		}
 		out := []string{exe, "-p", Profile(p)}
-		return append(out, argv...), ""
+		return append(out, argv...), "seatbelt", nil
 	case "linux":
 		exe, err := exec.LookPath("bwrap")
 		if err != nil {
-			return argv, "bwrap not found; running without a sandbox"
+			return nil, "", fmt.Errorf("Linux sandbox requires bubblewrap (bwrap) on PATH: %w", err)
 		}
-		out := []string{exe,
-			"--ro-bind", "/", "/",
-			"--dev", "/dev",
-			"--proc", "/proc",
-			"--bind", p.Workspace, p.Workspace,
-		}
-		for _, path := range DefaultDenyPaths(p.Home) {
-			if _, err := os.Stat(path); err == nil {
-				out = append(out, "--tmpfs", path)
-			}
-		}
-		if p.DenyNetwork {
-			out = append(out, "--unshare-net")
-		}
-		return append(out, argv...), ""
+		out, err := bubblewrap(exe, argv, p)
+		return out, "bubblewrap", err
 	default:
-		return argv, "sandboxing is not implemented on " + runtime.GOOS
+		return nil, "", fmt.Errorf("sandboxing is unavailable on %s", runtime.GOOS)
 	}
+}
+
+func bubblewrap(exe string, argv []string, p Policy) ([]string, error) {
+	out := []string{exe,
+		"--ro-bind", "/", "/",
+		"--dev", "/dev",
+		"--proc", "/proc",
+		"--bind", p.Workspace, p.Workspace,
+	}
+	entries, err := os.ReadDir(p.Workspace)
+	if err != nil {
+		return nil, fmt.Errorf("read sandbox workspace: %w", err)
+	}
+	paths := DefaultDenyPaths(resolve(p.Home))
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".env" || strings.HasPrefix(name, ".env.") {
+			paths = append(paths, filepath.Join(p.Workspace, name))
+		}
+	}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect sandbox deny path %s: %w", path, err)
+		}
+		path = resolve(path)
+		if info.IsDir() {
+			out = append(out, "--tmpfs", path)
+		} else {
+			out = append(out, "--ro-bind", "/dev/null", path)
+		}
+	}
+	if p.DenyNetwork {
+		out = append(out, "--unshare-net")
+	}
+	return append(append(out, "--"), argv...), nil
 }
 
 // Profile renders a Seatbelt profile. The default policy is permissive except

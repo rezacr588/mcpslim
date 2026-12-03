@@ -25,13 +25,15 @@ type Server struct {
 	Command string            `json:"command"`
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
+	PassEnv []string          `json:"passEnv,omitempty"`
 	Dir     string            `json:"dir,omitempty"`
 }
 
 // Router tunes dynamic tool loading.
 type Router struct {
-	TopK    int   `json:"topK"`
-	Hydrate *bool `json:"hydrate,omitempty"`
+	TopK     int   `json:"topK"`
+	Hydrate  *bool `json:"hydrate,omitempty"`
+	AllTools bool  `json:"allTools,omitempty"`
 }
 
 // HydrateEnabled reports whether matched tools are exposed after a search.
@@ -80,19 +82,40 @@ func Load(path string) (*Config, error) {
 
 // Save writes the config atomically.
 func (c *Config) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	return writeAtomic(path, append(raw, '\n'), 0o600)
+}
+
+func writeAtomic(path string, raw []byte, mode os.FileMode) error {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".mcpslim-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(mode.Perm()); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // LockPath resolves the lockfile relative to the config directory.

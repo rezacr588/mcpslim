@@ -110,21 +110,18 @@ func (g *Gateway) start(ctx context.Context) error {
 
 func (g *Gateway) startServer(ctx context.Context, name string, sc config.Server) error {
 	argv := append([]string{sc.Command}, sc.Args...)
-	argv, note := sandbox.Wrap(argv, sandbox.Policy{
+	argv, mode, err := sandbox.Wrap(argv, sandbox.Policy{
 		Enabled:     !g.cfg.Sandbox.Disabled,
-		Workspace:   workspace(sc.Dir),
+		Workspace:   sc.Dir,
 		DenyNetwork: g.cfg.Sandbox.DenyNetwork,
 	})
-	if note != "" {
-		_, _ = fmt.Fprintf(g.log, "mcpslim: %s: %s\n", name, note)
+	if err != nil {
+		return err
 	}
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = sc.Dir
-	cmd.Env = os.Environ()
-	for k, v := range sc.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = serverEnvironment(sc)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -171,11 +168,27 @@ func (g *Gateway) startServer(ctx context.Context, name string, sc config.Server
 	}
 	up.setTools(tools)
 	for _, d := range drift {
-		up.block(d.Tool, "definition changed; run mcpslim approve "+d.Server+" "+d.Tool)
+		up.block(d.Tool, "definition changed, review and approve it with mcpslim approve --server and --tool")
 		_, _ = fmt.Fprintf(g.log, "mcpslim: %s/%s schema changed and is blocked until approved\n", d.Server, d.Tool)
 	}
 	g.servers = append(g.servers, up)
+	_, _ = fmt.Fprintf(g.log, "mcpslim: %s: sandbox=%s\n", name, mode)
 	return nil
+}
+
+func serverEnvironment(server config.Server) []string {
+	base := []string{"HOME", "PATH", "TMPDIR", "TMP", "TEMP", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE"}
+	env := make([]string, 0, len(base)+len(server.PassEnv)+len(server.Env))
+	for _, name := range append(base, server.PassEnv...) {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	// os/exec uses the last value for duplicate keys.
+	for name, value := range server.Env {
+		env = append(env, name+"="+value)
+	}
+	return env
 }
 
 func (g *Gateway) loop(ctx context.Context, in io.Reader) error {
@@ -231,7 +244,9 @@ func (g *Gateway) initialize(req *mcp.Message) *mcp.Message {
 		ProtocolVersion: version,
 		Capabilities:    mcp.Capabilities{Tools: &mcp.ListChanged{ListChanged: true}},
 		ServerInfo:      mcp.ServerInfo{Name: "mcpslim", Version: g.version},
-		Instructions:    "Tool schemas load on demand. Call search_tools with a capability description; matching tools appear in tools/list and become callable.",
+	}
+	if !g.cfg.Router.AllTools {
+		res.Instructions = "Tool schemas load on demand. Call search_tools with a capability description; matching tools appear in tools/list and become callable."
 	}
 	resp, err := mcp.NewResult(req.ID, res)
 	if err != nil {
@@ -245,7 +260,7 @@ func (g *Gateway) callTool(ctx context.Context, req *mcp.Message) *mcp.Message {
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return mcp.NewError(req.ID, mcp.CodeInvalidParams, "invalid tools/call params")
 	}
-	if p.Name == searchToolName {
+	if p.Name == searchToolName && !g.cfg.Router.AllTools {
 		return g.search(req)
 	}
 
@@ -342,7 +357,9 @@ func (g *Gateway) search(req *mcp.Message) *mcp.Message {
 		for _, info := range infos {
 			_, _ = fmt.Fprintf(&b, "- %s (%s): %s\n", info.exposed, info.server, truncate(info.desc, 180))
 		}
-		b.WriteString("These tools are now available in tools/list and can be called directly.")
+		if g.cfg.Router.HydrateEnabled() {
+			b.WriteString("These tools are now available in tools/list and can be called directly.")
+		}
 	}
 	resp, err := mcp.NewResult(req.ID, mcp.TextResult(b.String()))
 	if err != nil {
@@ -354,11 +371,15 @@ func (g *Gateway) search(req *mcp.Message) *mcp.Message {
 func (g *Gateway) visibleTools() []mcp.Tool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	tools := []mcp.Tool{searchTool(g.cfg.Router.TopK)}
+	tools := []mcp.Tool{}
+	if !g.cfg.Router.AllTools {
+		tools = append(tools, searchTool(g.cfg.Router.TopK))
+	}
+	firstUpstream := len(tools)
 	for _, up := range g.servers {
 		for _, tool := range up.snapshot() {
 			exposed := up.exposedFor(tool.Name)
-			if exposed == "" || !g.hydrated[exposed] {
+			if exposed == "" || (!g.cfg.Router.AllTools && !g.hydrated[exposed]) {
 				continue
 			}
 			if up.blockedReason(tool.Name) != "" {
@@ -367,7 +388,8 @@ func (g *Gateway) visibleTools() []mcp.Tool {
 			tools = append(tools, mcp.Tool{Name: exposed, Description: tool.Description, InputSchema: tool.InputSchema})
 		}
 	}
-	sort.Slice(tools[1:], func(i, j int) bool { return tools[1+i].Name < tools[1+j].Name })
+	upstreamTools := tools[firstUpstream:]
+	sort.Slice(upstreamTools, func(i, j int) bool { return upstreamTools[i].Name < upstreamTools[j].Name })
 	return tools
 }
 
@@ -410,7 +432,7 @@ func (g *Gateway) refresh(ctx context.Context, up *upstream) error {
 	}
 	up.setTools(tools)
 	for _, d := range drift {
-		up.block(d.Tool, "definition changed; run mcpslim approve "+d.Server+" "+d.Tool)
+		up.block(d.Tool, "definition changed, review and approve it with mcpslim approve --server and --tool")
 		_, _ = fmt.Fprintf(g.log, "mcpslim: %s/%s schema changed and is blocked until approved\n", d.Server, d.Tool)
 	}
 	g.rebuildIndex()
@@ -470,14 +492,6 @@ func schemaProperties(raw json.RawMessage) string {
 	}
 	sort.Strings(names)
 	return strings.Join(names, " ")
-}
-
-func workspace(dir string) string {
-	if dir != "" {
-		return dir
-	}
-	wd, _ := os.Getwd()
-	return wd
 }
 
 func truncate(s string, n int) string {

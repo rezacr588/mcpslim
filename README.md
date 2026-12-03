@@ -8,84 +8,115 @@
 A single Go binary that sits between your AI coding client and your local MCP
 servers. It loads tool schemas on demand and sandboxes the servers it spawns.
 
-- **Less context, same tools.** One `search_tools` meta-tool replaces every
-  upstream schema; matched tools are hydrated mid-session.
-- **No host-wide trust.** Upstream `npx`/`uvx`/binary servers run under macOS
-  Seatbelt or Linux bubblewrap, with `~/.ssh`, `~/.aws`, `~/.gnupg` and
-  workspace `.env` files denied.
-- **No silent tool changes.** `mcpslim.lock` pins each tool's name,
-  description and JSON schema by hash; a changed definition is blocked until
-  you run `mcpslim approve`.
-
-No CGO, no runtime dependencies, one binary.
+- **Load tools on demand.** Start with `search_tools` and load matching tool
+  schemas mid-session.
+- **Restrict local server processes.** Run stdio servers with macOS Seatbelt
+  or Linux bubblewrap to protect selected credential paths.
+- **Review changed tool definitions.** `mcpslim.lock` pins each tool's name,
+  description and input schema by hash and blocks changes until approved.
 
 ## Status
 
-Alpha (`v0.1.x`). The gateway, BM25 routing, schema pinning and sandbox are
-implemented and tested. Not yet implemented: resources, prompts, sampling,
-OAuth, and a default-deny sandbox profile (see [Limitations](#limitations)).
+Alpha (`v0.1.x`). The gateway supports tools from local stdio MCP servers.
 
 ## Install
 
+Download a prebuilt binary for macOS or Linux (arm64 or amd64) from the
+[v0.1.0 release](https://github.com/rezacr588/mcpslim/releases/tag/v0.1.0).
+Each archive has an entry in `checksums.txt`. You can also install with Go 1.23+.
+
 ```bash
-go install github.com/rezacr588/mcpslim/cmd/mcpslim@latest
+go install github.com/rezacr588/mcpslim/cmd/mcpslim@v0.1.0
 ```
 
-Homebrew and prebuilt binaries arrive with the first tagged release; the
-Homebrew tap follows once `rezacr588/homebrew-tap` exists.
+The examples below use the development build from this checkout.
+
+```bash
+go build -o mcpslim ./cmd/mcpslim
+```
 
 ## Quick start
 
-Wrap one server without touching any config:
+Wrap one server by using this command in your MCP client's stdio configuration.
+This example uses Node.js and the Filesystem MCP server. Install `bwrap` on Linux.
 
 ```bash
-mcpslim wrap -- npx -y @modelcontextprotocol/server-filesystem .
+mcpslim wrap --all-tools --dir /path/to/workspace --lock /path/to/workspace/mcpslim.lock -- \
+  npx -y @modelcontextprotocol/server-filesystem@2.4.1 .
 ```
 
-Use that whole command wherever your client expects an MCP server command.
-For several servers, write a config and run `mcpslim serve`:
+Use an absolute path to `mcpslim` if your client launches with a different
+`PATH`. For clients that refresh during a session, omit `--all-tools` to start
+with `search_tools` and load schemas on demand.
+
+With `v0.1.0`, set the client's working directory to the workspace and use
+`mcpslim wrap -- npx -y @modelcontextprotocol/server-filesystem@2.4.1 .`.
+
+### Verified clients
+
+| Client | Result on macOS arm64 |
+| --- | --- |
+| Claude Code 2.1.334 | `--all-tools` listed the fixture tool and the client called it successfully. |
+| Gemini CLI 0.46.0 | `--all-tools` listed the fixture tool and the client called it successfully. |
+| MCP Inspector 2.13.0 | Lazy mode listed only `search_tools`. `--all-tools` listed all 16 Filesystem tools and `list_directory` succeeded. |
+
+The coding clients used a local model stub. In lazy mode, their request
+immediately after the search still contained only `search_tools`.
+
+### Configure multiple servers
+
+Write a config and run `mcpslim serve`. Set `router.allTools` to `true` to list
+tools immediately.
 
 ```json
 {
   "servers": {
     "filesystem": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
-    },
-    "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
-      "env": { "GITHUB_TOKEN": "..." }
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.1", "/path/to/workspace"],
+      "dir": "/path/to/workspace"
     }
   },
-  "router": { "topK": 5 },
-  "sandbox": { "denyNetwork": false }
+  "router": { "topK": 5 }
 }
 ```
 
 ```bash
-mcpslim serve --config ~/.config/mcpslim/config.json
+mcpslim serve --config /path/to/mcpslim.json
 ```
 
-`mcpslim init` finds existing Claude, Cursor and Gemini configs, backs them up,
-and rewrites them to route through mcpslim:
+Set `dir` to the workspace whose root `.env` files the sandbox should protect.
+The sandbox uses the client's working directory when `dir` is omitted.
+
+### Migrate an existing config
+
+`mcpslim init` looks for Claude Code's project `.mcp.json`, Cursor's
+`~/.cursor/mcp.json` and Gemini CLI's `~/.gemini/settings.json`. It previews
+plain stdio servers eligible for migration into a shared mcpslim config.
+Remote entries and entries with client-specific options remain in the client.
+Migrated clients start the gateway with `--all-tools`.
 
 ```bash
 mcpslim init            # dry run
 mcpslim init --write
+mcpslim init restore /path/to/config.mcpslim-backup-TIMESTAMP-SUFFIX
 ```
+
+Use the backup path printed by `init --write`. Backups and generated configs
+have owner-only permissions. Restore puts back the original file bytes and
+backs up any intervening changes.
 
 ## How it works
 
 ```
-client (Claude Code, OpenCode, Gemini CLI, Cursor)
+MCP client
    │  MCP over stdio
    ▼
 mcpslim
    ├── router    BM25 over tool name, description and schema → search_tools
    ├── lockfile  canonical SHA-256 pinning, drift blocking, approve
    ├── sandbox   Seatbelt profile / bubblewrap wrapper
-   └── gateway   one session, N upstream servers, collision-safe names
+   └── gateway   one session, multiple upstream servers
         │
         ▼
    sandboxed stdio servers
@@ -105,10 +136,10 @@ server.
 
 ### Measured effect
 
-`TestSchemaTokenReduction` runs 29 synthetic tools with realistic schemas:
-12,641 bytes of upstream tool JSON become 439 bytes initially — a 96.5%
-reduction. The saving depends on how many tools you have; a handful of tiny
-tools saves little, because `search_tools` itself costs about 110 tokens.
+`go test -v ./internal/gateway -run '^TestSchemaTokenReduction$'` compares
+initial catalog JSON with 30 fixture tools. The catalog decreases from
+12,813 bytes to 439 bytes (96.6%). Model-token use depends on the client, its
+own deferral settings and which tools the session loads.
 
 ### Commands
 
@@ -117,25 +148,35 @@ tools saves little, because `search_tools` itself costs about 110 tokens.
 | `mcpslim wrap -- <cmd>` | Proxy one server, no config changes |
 | `mcpslim serve` | Serve every configured upstream |
 | `mcpslim init [--write]` | Discover and rewrite client configs |
+| `mcpslim init restore <backup-file>` | Restore a client config from a backup |
 | `mcpslim approve` | Accept a pinned schema change |
 | `mcpslim version` | Build information |
 
 ### Flags
 
 `serve` and `wrap` accept `--no-sandbox`, `--deny-network`, `--top-k`,
-`--lock`. `serve` also accepts repeatable `--server name=command`.
+`--all-tools` and `--lock`. `serve` also accepts repeatable `--server name=command`.
+`wrap --dir` sets the upstream's working directory and sandbox workspace.
+
+Child processes inherit a short list of runtime variables such as `PATH`,
+`HOME`, `TMPDIR` and locale. Use `mcpslim wrap --pass-env NAME -- <command>` to
+pass an extra variable by name. For `serve`, set `passEnv` on the server entry
+or set explicit values with its `env` map.
 
 ## Limitations
 
-- **Deny-list sandbox, not default-deny.** Credential paths and `.env` are
-  denied; everything else is allowed. A default-deny profile is on the roadmap.
-- **Network is allowed by default** because `npx`/`uvx` must fetch packages on
-  first run. `--deny-network` closes it.
-- **Linux sandboxing needs `bwrap`** and unprivileged user namespaces. Without
-  them mcpslim logs a warning and runs the server unsandboxed.
-- **`list_changed` support varies by client.** Clients that ignore it will not
-  see hydrated tools; keep `--top-k` small in that case.
-- **Tools-only.** Resources, prompts and sampling are not proxied.
+- **Sandbox scope.** Both backends apply a deny list to selected credential
+  paths. Seatbelt denies reads of root workspace `.env` and `.env.*` files.
+  Linux masks the matching paths present at startup.
+- **Startup requires a working sandbox.** Linux needs `bwrap` and working user
+  namespaces. Sandbox mode is reported on stderr after startup. `--no-sandbox`
+  explicitly opts out for a trusted server.
+- **Network is allowed by default** for first-run `npx`/`uvx` downloads. Use
+  `--deny-network` for servers that are installed locally and can run offline.
+- **Dynamic tool updates depend on the client.** Use `--all-tools` on the
+  development build for clients that keep a fixed catalog.
+- **Tools-only stdio.** Resources, prompts, sampling and remote HTTP transport
+  are outside the current alpha's supported surface.
 
 ## Development
 

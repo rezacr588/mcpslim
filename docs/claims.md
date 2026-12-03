@@ -5,7 +5,7 @@ benchmark backs a claim, it does not ship.
 
 | Claim | Status | Evidence |
 | --- | --- | --- |
-| 96.5% initial schema-token reduction (29 tools) | measured | `TestSchemaTokenReduction`: 12,641 B upstream → 439 B exposed |
+| 96.6% reduction in initial catalog JSON (30 fixture tools) | measured | `TestSchemaTokenReduction`: 12,813 B upstream → 439 B exposed |
 | 80–92% reduction on real servers | unverified | run the 10-server benchmark; the meta-tool costs ~110 tokens, so small tool sets save less |
 | <1 ms routing overhead | unverified | `bench/latency`, p50/p99 over 10k routed calls |
 | <15 MB binary | measured | 3.3 MB darwin/arm64 `go build`; release artefacts are stripped |

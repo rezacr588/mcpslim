@@ -34,7 +34,7 @@ Usage:
 Commands:
   wrap      Run one MCP server behind the gateway: mcpslim wrap -- npx -y pkg
   serve     Serve every configured upstream on stdio
-  init      Detect MCP client configs and route them through mcpslim
+  init      Discover, migrate, or restore MCP client configs
   approve   Accept a tool-schema change recorded in mcpslim.lock
   version   Print version, commit and build date
   help      Print this help
@@ -97,6 +97,7 @@ func cmdServe(args []string, stderr *os.File) int {
 	noSandbox := fs.Bool("no-sandbox", false, "do not sandbox upstream servers")
 	denyNetwork := fs.Bool("deny-network", false, "block network access for upstream servers")
 	topK := fs.Int("top-k", 0, "number of tools hydrated per search")
+	allTools := fs.Bool("all-tools", false, "list upstream tools immediately without search")
 	var servers serverFlags
 	fs.Var(&servers, "server", "upstream as name=command (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -119,6 +120,9 @@ func cmdServe(args []string, stderr *os.File) int {
 	}
 	if *denyNetwork {
 		cfg.Sandbox.DenyNetwork = true
+	}
+	if *allTools {
+		cfg.Router.AllTools = true
 	}
 	if *topK > 0 {
 		cfg.Router.TopK = *topK
@@ -147,9 +151,19 @@ func cmdWrap(args []string, stderr *os.File) int {
 	fs := flag.NewFlagSet("wrap", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	lockPath := fs.String("lock", "mcpslim.lock", "lockfile path")
+	dir := fs.String("dir", "", "upstream working directory and sandbox workspace")
 	noSandbox := fs.Bool("no-sandbox", false, "do not sandbox the upstream server")
 	denyNetwork := fs.Bool("deny-network", false, "block network access for the upstream server")
 	topK := fs.Int("top-k", 5, "number of tools hydrated per search")
+	allTools := fs.Bool("all-tools", false, "list upstream tools immediately without search")
+	var passEnv []string
+	fs.Func("pass-env", "pass an additional environment variable by name (repeatable)", func(name string) error {
+		if name == "" || strings.ContainsAny(name, "=\x00") {
+			return errors.New("expected an environment variable name")
+		}
+		passEnv = append(passEnv, name)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -161,11 +175,12 @@ func cmdWrap(args []string, stderr *os.File) int {
 
 	cfg := config.New()
 	cfg.Servers = map[string]config.Server{
-		"default": {Command: argv[0], Args: argv[1:]},
+		"default": {Command: argv[0], Args: argv[1:], PassEnv: passEnv, Dir: *dir},
 	}
 	cfg.Lockfile = *lockPath
 	cfg.Sandbox.Disabled = *noSandbox
 	cfg.Sandbox.DenyNetwork = *denyNetwork
+	cfg.Router.AllTools = *allTools
 	if *topK > 0 {
 		cfg.Router.TopK = *topK
 	}
@@ -186,6 +201,23 @@ func cmdWrap(args []string, stderr *os.File) int {
 }
 
 func cmdInit(args []string, stdout, stderr *os.File) int {
+	if len(args) > 0 && args[0] == "restore" {
+		if len(args) != 2 || strings.HasPrefix(args[1], "-") {
+			_, _ = fmt.Fprintln(stderr, "usage: mcpslim init restore <backup-file>")
+			return 2
+		}
+		path, previous, err := config.Restore(args[1])
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "mcpslim: %v\n", err)
+			return 1
+		}
+		_, _ = fmt.Fprintf(stdout, "Restored %s from %s.\n", path, args[1])
+		if previous != "" {
+			_, _ = fmt.Fprintf(stdout, "Previous config saved to %s.\n", previous)
+		}
+		return 0
+	}
+
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	write := fs.Bool("write", false, "rewrite the discovered client configs")
@@ -193,6 +225,10 @@ func cmdInit(args []string, stdout, stderr *os.File) int {
 	cwd := fs.String("cwd", "", "project directory to scan (default: working directory)")
 	cfgPath := fs.String("config", config.DefaultPath(), "mcpslim config to write")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: mcpslim init [--write] or mcpslim init restore <backup-file>")
 		return 2
 	}
 	if *home == "" {
@@ -208,30 +244,44 @@ func cmdInit(args []string, stdout, stderr *os.File) int {
 		return 1
 	}
 	if len(cands) == 0 {
-		_, _ = fmt.Fprintf(stdout, "No MCP client configs found under %s or %s.\n", *home, *cwd)
+		_, _ = fmt.Fprintf(stdout, "No eligible MCP servers found in client configs under %s or %s.\n", *home, *cwd)
 		return 0
 	}
-	total := 0
 	for _, c := range cands {
 		_, _ = fmt.Fprintf(stdout, "%s (%s): %d server(s)", c.Path, c.Kind, len(c.Servers))
 		if len(c.Skipped) > 0 {
-			_, _ = fmt.Fprintf(stdout, ", skipped non-stdio: %s", strings.Join(c.Skipped, ", "))
+			_, _ = fmt.Fprintf(stdout, ", left in client config: %s", strings.Join(c.Skipped, ", "))
 		}
 		_, _ = fmt.Fprintln(stdout)
-		total += len(c.Servers)
 	}
 	if !*write {
 		_, _ = fmt.Fprintln(stdout, "\nDry run. Re-run with --write to back up and rewrite these files.")
 		return 0
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	path, err := filepath.Abs(*cfgPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "mcpslim: %v\n", err)
 		return 1
 	}
-	config.Merge(cfg, cands)
-	if err := cfg.Save(*cfgPath); err != nil {
+	if destination, err := os.Stat(path); err == nil {
+		for _, candidate := range cands {
+			if source, err := os.Stat(candidate.Path); err == nil && os.SameFile(source, destination) {
+				_, _ = fmt.Fprintf(stderr, "mcpslim: --config must be separate from client config %s\n", candidate.Path)
+				return 1
+			}
+		}
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "mcpslim: %v\n", err)
+		return 1
+	}
+	if err := config.Merge(cfg, cands); err != nil {
+		_, _ = fmt.Fprintf(stderr, "mcpslim: %v\n", err)
+		return 1
+	}
+	if err := cfg.Save(path); err != nil {
 		_, _ = fmt.Fprintf(stderr, "mcpslim: %v\n", err)
 		return 1
 	}
@@ -241,14 +291,14 @@ func cmdInit(args []string, stdout, stderr *os.File) int {
 	}
 	command, _ = filepath.Abs(command)
 	for _, c := range cands {
-		backup, err := config.Apply(c, command, *cfgPath)
+		backup, err := config.Apply(c, command, path)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "mcpslim: %v\n", err)
 			return 1
 		}
 		_, _ = fmt.Fprintf(stdout, "Rewrote %s (backup: %s)\n", c.Path, backup)
 	}
-	_, _ = fmt.Fprintf(stdout, "Wrote %s with %d server(s). Restart your MCP client.\n", *cfgPath, total)
+	_, _ = fmt.Fprintf(stdout, "Wrote %s with %d server(s). Restart your MCP client.\n", path, len(cfg.Servers))
 	return 0
 }
 
@@ -260,6 +310,10 @@ func cmdApprove(args []string, stdout, stderr *os.File) int {
 	tool := fs.String("tool", "", "limit approval to one tool")
 	cfgPath := fs.String("config", config.DefaultPath(), "config file used to locate the lockfile")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: mcpslim approve [--lock <file>] [--server <name>] [--tool <name>]")
 		return 2
 	}
 	path := *lockPath

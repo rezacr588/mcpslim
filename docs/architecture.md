@@ -48,11 +48,11 @@ Trusted: the client, the local user, the mcpslim binary.
 
 Untrusted: upstream MCP servers, including `npx`/`uvx` packages.
 
-The sandbox is a deny-list: credential directories, `.env` files in the
-workspace, and optionally the network. It is not a default-deny jail. A server
-can still read the rest of the workspace and any file outside the deny list.
-That is a deliberate MVP trade-off: a default-deny profile breaks `npx` cold
-starts and most servers that read shared caches.
+The sandbox applies a deny list to selected credential paths and root workspace
+`.env` files, with optional network isolation. Linux masks matching paths present
+at startup. Child processes receive a small set of runtime environment variables
+plus explicit per-server additions. An upstream can still read paths outside the
+deny list and access shared package caches.
 
 The lockfile is a drift detector, not a signature. A local attacker who can
 write `mcpslim.lock` can approve anything.
@@ -69,8 +69,8 @@ nondeterminism to a security tool.
 
 | Symptom | Cause | Handling |
 | --- | --- | --- |
-| Hydrated tool missing in client | client ignores `list_changed` | keep `topK` small; tools are still callable by name |
+| Hydrated tool missing in client | client ignores or delays `list_changed` | use `--all-tools` to list tools upfront |
 | `npx` fails at startup | `--deny-network` on a cold cache | pre-install the package or allow network |
-| No sandbox on Linux | `bwrap` missing or userns disabled | warning on stderr, server runs unsandboxed |
+| Sandbox startup fails on Linux | `bwrap` missing or user namespaces disabled | startup stops, and stderr reports the failed backend |
 | Everything blocked after upgrade | legitimate schema change | `mcpslim approve` |
 | Prompt cache misses | tool block changes mid-session | measure cache-adjusted cost before enabling hydration |

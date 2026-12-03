@@ -268,6 +268,47 @@ func TestGatewayHydratesAndRoutes(t *testing.T) {
 	}
 }
 
+func TestGatewayListsAllToolsInsteadOfSearch(t *testing.T) {
+	cfg := config.New()
+	cfg.Servers["fixture"] = config.Server{Command: fixtureBin}
+	cfg.Sandbox.Disabled = true
+	cfg.Router.AllTools = true
+	cfg.Lockfile = filepath.Join(t.TempDir(), "mcpslim.lock")
+
+	tc, stop := startGateway(t, cfg)
+	defer stop()
+	initialize(t, tc)
+	tools := listTools(t, tc)
+	if !hasTool(tools, "read_file") || hasTool(tools, "search_tools") {
+		t.Fatalf("initial tools = %+v", tools)
+	}
+	resp, out := call(t, tc, "read_file", map[string]any{"path": "example.txt"})
+	if resp.Error != nil || len(out.Content) == 0 || out.Content[0].Text != "contents of example.txt" {
+		t.Fatalf("call result = %+v, %+v", resp, out)
+	}
+}
+
+func TestServerEnvironmentRequiresExplicitCredentialForwarding(t *testing.T) {
+	t.Setenv("LANG", "en_US.UTF-8")
+	t.Setenv("MCPSLIM_TEST_AUTOMATIC_SECRET", "hidden")
+	t.Setenv("MCPSLIM_TEST_FORWARDED", "visible")
+	t.Setenv("MCPSLIM_TEST_OVERRIDE", "parent")
+	server := config.Server{
+		PassEnv: []string{"MCPSLIM_TEST_FORWARDED", "MCPSLIM_TEST_OVERRIDE"},
+		Env:     map[string]string{"MCPSLIM_TEST_OVERRIDE": "configured"},
+	}
+	cmd := &exec.Cmd{Env: serverEnvironment(server)}
+	got := strings.Join(cmd.Environ(), "\n")
+	if strings.Contains(got, "MCPSLIM_TEST_AUTOMATIC_SECRET") || strings.Contains(got, "MCPSLIM_TEST_OVERRIDE=parent") {
+		t.Fatal("server inherited an unrequested parent value")
+	}
+	for _, want := range []string{"LANG=en_US.UTF-8", "MCPSLIM_TEST_FORWARDED=visible", "MCPSLIM_TEST_OVERRIDE=configured"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("server missing %q", want)
+		}
+	}
+}
+
 func TestSchemaDriftBlocksUntilApproved(t *testing.T) {
 	lock := filepath.Join(t.TempDir(), "mcpslim.lock")
 	run := func(variant string, body func(tc *testClient)) {
