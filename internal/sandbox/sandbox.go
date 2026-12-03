@@ -61,14 +61,14 @@ func Wrap(argv []string, p Policy) ([]string, string, error) {
 	case "darwin":
 		exe := "/usr/bin/sandbox-exec"
 		if _, err := os.Stat(exe); err != nil {
-			return nil, "", fmt.Errorf("Seatbelt sandbox requires %s: %w", exe, err)
+			return nil, "", fmt.Errorf("sandbox requires Seatbelt executable %s: %w", exe, err)
 		}
 		out := []string{exe, "-p", Profile(p)}
 		return append(out, argv...), "seatbelt", nil
 	case "linux":
 		exe, err := exec.LookPath("bwrap")
 		if err != nil {
-			return nil, "", fmt.Errorf("Linux sandbox requires bubblewrap (bwrap) on PATH: %w", err)
+			return nil, "", fmt.Errorf("sandbox on Linux requires bubblewrap (bwrap) on PATH: %w", err)
 		}
 		out, err := bubblewrap(exe, argv, p)
 		return out, "bubblewrap", err
