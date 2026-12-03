@@ -6,14 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
+### Added
+
+- Add `make demo` to verify discovery, sandboxed file access, and approval of a
+  changed tool definition against the real CLI.
+- Add `--all-tools` for clients that load or cache their own tool catalog.
+- Add `wrap --dir` to set the upstream working directory and protected workspace.
+
+### Changed
+
 - Preserve remote and client-managed entries during `init --write`. Keep
   private backups and restore a client config with `mcpslim init restore`.
   Migrated clients start with `--all-tools` for compatibility.
 - Require the selected sandbox at startup and report its mode on stderr.
 - Use a small default environment for upstream processes. Allow additional
   variables with `wrap --pass-env` or a server's `passEnv` and `env` config.
-- Add `--all-tools` for clients that load or cache their own tool catalog.
-- Add `wrap --dir` to set the upstream working directory and protected workspace.
 
 ## [0.1.0] - 2026-11-26
 

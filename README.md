@@ -15,6 +15,19 @@ servers. It loads tool schemas on demand and sandboxes the servers it spawns.
 - **Review changed tool definitions.** `mcpslim.lock` pins each tool's name,
   description and input schema by hash and blocks changes until approved.
 
+## Try the demo
+
+![Animated output from make demo on macOS showing tool discovery, sandboxed reads, and schema approval](docs/demo.gif)
+
+```bash
+make demo
+```
+
+From a source checkout, this builds the CLI and a local MCP fixture in a
+temporary directory. The demo verifies discovery, an allowed file read, a
+protected dummy `.env`, and a tool definition change blocked until approval.
+On Linux it requires `bwrap` and working user namespaces.
+
 ## Status
 
 Alpha (`v0.1.x`). The gateway supports tools from local stdio MCP servers.
@@ -22,14 +35,14 @@ Alpha (`v0.1.x`). The gateway supports tools from local stdio MCP servers.
 ## Install
 
 Download a prebuilt binary for macOS or Linux (arm64 or amd64) from the
-[v0.1.0 release](https://github.com/rezacr588/mcpslim/releases/tag/v0.1.0).
+[v0.1.1 release](https://github.com/rezacr588/mcpslim/releases/tag/v0.1.1).
 Each archive has an entry in `checksums.txt`. You can also install with Go 1.23+.
 
 ```bash
-go install github.com/rezacr588/mcpslim/cmd/mcpslim@v0.1.0
+go install github.com/rezacr588/mcpslim/cmd/mcpslim@v0.1.1
 ```
 
-The examples below use the development build from this checkout.
+You can also build from a source checkout.
 
 ```bash
 go build -o mcpslim ./cmd/mcpslim
@@ -48,9 +61,6 @@ mcpslim wrap --all-tools --dir /path/to/workspace --lock /path/to/workspace/mcps
 Use an absolute path to `mcpslim` if your client launches with a different
 `PATH`. For clients that refresh during a session, omit `--all-tools` to start
 with `search_tools` and load schemas on demand.
-
-With `v0.1.0`, set the client's working directory to the workspace and use
-`mcpslim wrap -- npx -y @modelcontextprotocol/server-filesystem@2.4.1 .`.
 
 ### Verified clients
 
@@ -173,8 +183,8 @@ or set explicit values with its `env` map.
   explicitly opts out for a trusted server.
 - **Network is allowed by default** for first-run `npx`/`uvx` downloads. Use
   `--deny-network` for servers that are installed locally and can run offline.
-- **Dynamic tool updates depend on the client.** Use `--all-tools` on the
-  development build for clients that keep a fixed catalog.
+- **Dynamic tool updates depend on the client.** Use `--all-tools` for clients
+  that keep a fixed catalog.
 - **Tools-only stdio.** Resources, prompts, sampling and remote HTTP transport
   are outside the current alpha's supported surface.
 

@@ -54,7 +54,7 @@ mcpslim assumes the client is trusted and the upstream server is not. It does
 not protect against a malicious local user with the same account, who can edit
 the config or the lockfile directly.
 
-Sandboxing is required by default in development builds. Upstream processes
+Starting with `v0.1.1`, sandboxing is required by default. Upstream processes
 receive runtime variables such as `PATH` and locale, along with values explicitly
 passed by the caller. Linux masks credential paths and root workspace `.env`
 files present at startup.
