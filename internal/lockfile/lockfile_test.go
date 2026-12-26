@@ -376,3 +376,78 @@ func TestLoadRejectsUnknownVersion(t *testing.T) {
 		t.Fatalf("Load error = %v", err)
 	}
 }
+
+func TestLoadMalformedAndSaveWithoutPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpslim.lock")
+	if err := os.WriteFile(path, []byte(`{bad`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "lockfile") {
+		t.Fatalf("malformed Load error = %v", err)
+	}
+	if err := (&Lock{}).Save(); err == nil {
+		t.Fatal("Save without path succeeded")
+	}
+}
+
+func TestV1LoadKeepsExistingBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpslim.lock")
+	if err := os.WriteFile(path, []byte(`{"version":1,"servers":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".v1", []byte("older-backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Load(path)
+	if err != nil || l.Version != Version || !l.NeedsSave() {
+		t.Fatalf("Load = %+v, %v", l, err)
+	}
+	backup, err := os.ReadFile(path + ".v1")
+	if err != nil || string(backup) != "older-backup" {
+		t.Fatalf("existing backup overwritten: %q, %v", backup, err)
+	}
+}
+
+func TestPendingSkipsNilEntries(t *testing.T) {
+	l := &Lock{Servers: map[string]*Server{
+		"nil-server": nil,
+		"srv": {
+			Tools: map[string]*Pin{
+				"nil-pin": nil,
+				"pending": {Pending: "abc"},
+				"clean":   {SHA256: "def"},
+			},
+		},
+	}}
+	pending := l.Pending()
+	if len(pending) != 1 || pending[0].Tool != "pending" {
+		t.Fatalf("Pending = %+v", pending)
+	}
+}
+
+func TestMergePinCases(t *testing.T) {
+	cases := []struct {
+		name         string
+		mem, disk    Pin
+		sha, pending string
+		approvedAt   string
+	}{
+		{"same sha keeps disk pending", Pin{SHA256: "a"}, Pin{SHA256: "a", Pending: "p"}, "a", "p", ""},
+		{"disk approved mem pending", Pin{SHA256: "a", Pending: "b", ApprovedAt: "t1"}, Pin{SHA256: "b", ApprovedAt: "t2"}, "b", "", "t2"},
+		{"mem approved disk pending", Pin{SHA256: "b", ApprovedAt: "t2"}, Pin{SHA256: "a", Pending: "b"}, "b", "", "t2"},
+		{"mem new pending vs disk approved", Pin{Pending: "b"}, Pin{SHA256: "a", ApprovedAt: "t1"}, "a", "b", "t1"},
+		{"mem later approval wins", Pin{SHA256: "b", ApprovedAt: "t2"}, Pin{SHA256: "a", ApprovedAt: "t1"}, "b", "", "t2"},
+		{"disk pending with mem approval", Pin{SHA256: "a", ApprovedAt: "t1"}, Pin{Pending: "b"}, "a", "b", "t1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mergePin(&tc.mem, &tc.disk)
+			if got.SHA256 != tc.sha || got.Pending != tc.pending || got.ApprovedAt != tc.approvedAt {
+				t.Fatalf("mergePin = %+v, want sha=%q pending=%q approved=%q", got, tc.sha, tc.pending, tc.approvedAt)
+			}
+		})
+	}
+	if clonePin(nil) != nil {
+		t.Fatal("clonePin(nil) != nil")
+	}
+}

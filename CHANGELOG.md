@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `mcpslim doctor` checks config validity, lockfile state (pending drift or
+  unsupported versions) and sandbox backend availability.
+- Strict config validation with `schemaVersion` (v1): unknown fields, invalid
+  router/sandbox values and malformed server entries are rejected with the
+  config path and field in the error.
+- Fuzz targets for JSON-RPC framing, tool JSON, lockfile decoding and config
+  decoding, plus a CI fuzz-smoke job.
+
 ### Fixed
 
 - Give every exposed tool a unique global name across servers, with deterministic
@@ -14,6 +24,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to the owning upstream.
 - Preserve the complete tool definition (`title`, `annotations`, `outputSchema`,
   `_meta` and unknown fields) when listing tools and when computing schema pins.
+- Run upstream `notifications/tools/list_changed` refreshes off the connection
+  read loop (and serialized per upstream), preventing a deadlock when refresh
+  requests its own `tools/list` response.
 
 ### Changed
 
@@ -25,6 +38,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Lockfile saves take an exclusive `flock` and merge concurrent changes, so
   parallel sessions keep each other's pins and approvals.
 - Lockfile loader rejects unsupported format versions.
+- `--top-k` must be between 1 and 20; configs are validated on `serve` startup.
+- GitHub Actions are pinned by commit SHA to their latest majors and grouped
+  for Dependabot updates.
 
 ## [0.1.1] - 2026-12-03
 

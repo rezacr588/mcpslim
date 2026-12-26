@@ -34,6 +34,33 @@ func DefaultDenyPaths(home string) []string {
 	}
 }
 
+// Backend reports which OS sandbox backend is available on this host
+// ("seatbelt" or "bubblewrap"), or an error explaining why sandboxing cannot
+// run here.
+func Backend() (string, error) {
+	mode, _, err := lookupBackend()
+	return mode, err
+}
+
+func lookupBackend() (mode, exe string, err error) {
+	switch runtime.GOOS {
+	case "darwin":
+		exe = "/usr/bin/sandbox-exec"
+		if _, err := os.Stat(exe); err != nil {
+			return "", "", fmt.Errorf("sandbox requires Seatbelt executable %s: %w", exe, err)
+		}
+		return "seatbelt", exe, nil
+	case "linux":
+		exe, err := exec.LookPath("bwrap")
+		if err != nil {
+			return "", "", fmt.Errorf("sandbox on Linux requires bubblewrap (bwrap) on PATH: %w", err)
+		}
+		return "bubblewrap", exe, nil
+	default:
+		return "", "", fmt.Errorf("sandboxing is unavailable on %s", runtime.GOOS)
+	}
+}
+
 // Wrap returns the command and its isolation mode. When isolation is enabled,
 // a missing backend is a startup error.
 func Wrap(argv []string, p Policy) ([]string, string, error) {
@@ -57,19 +84,15 @@ func Wrap(argv []string, p Policy) ([]string, string, error) {
 			return nil, "", fmt.Errorf("resolve home directory for sandbox: %w", err)
 		}
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		exe := "/usr/bin/sandbox-exec"
-		if _, err := os.Stat(exe); err != nil {
-			return nil, "", fmt.Errorf("sandbox requires Seatbelt executable %s: %w", exe, err)
-		}
+	mode, exe, err := lookupBackend()
+	if err != nil {
+		return nil, "", err
+	}
+	switch mode {
+	case "seatbelt":
 		out := []string{exe, "-p", Profile(p)}
 		return append(out, argv...), "seatbelt", nil
-	case "linux":
-		exe, err := exec.LookPath("bwrap")
-		if err != nil {
-			return nil, "", fmt.Errorf("sandbox on Linux requires bubblewrap (bwrap) on PATH: %w", err)
-		}
+	case "bubblewrap":
 		out, err := bubblewrap(exe, argv, p)
 		return out, "bubblewrap", err
 	default:

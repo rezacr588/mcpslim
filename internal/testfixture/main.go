@@ -35,6 +35,12 @@ func main() {
 		if len(req.ID) == 0 {
 			continue // notification
 		}
+		if req.Method == "tools/call" && os.Getenv("FIXTURE_NOTIFY_ON_CALL") != "" {
+			notice, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+			_, _ = out.Write(notice)
+			_ = out.WriteByte('\n')
+			_ = out.Flush()
+		}
 		resp := handle(req)
 		raw, _ := json.Marshal(resp)
 		_, _ = out.Write(raw)

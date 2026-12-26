@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -287,6 +288,85 @@ func TestNewToolRequiresApprovalAndRemovedToolsPrune(t *testing.T) {
 		t.Fatal("removed tool was not pruned from lockfile")
 	}
 }
+
+func TestUpstreamListChangedRefreshDoesNotDeadlock(t *testing.T) {
+	cfg := config.New()
+	cfg.Servers = map[string]config.Server{"fixture": {
+		Command: fixtureBin,
+		Env:     map[string]string{"FIXTURE_NOTIFY_ON_CALL": "1"},
+	}}
+	cfg.Sandbox.Disabled = true
+	cfg.Router.AllTools = true
+	cfg.Lockfile = filepath.Join(t.TempDir(), "mcpslim.lock")
+
+	tc, stop := startGateway(t, cfg)
+	defer stop()
+	initialize(t, tc)
+
+	resp, out := call(t, tc, "read_file", map[string]any{"path": "x"})
+	if resp.Error != nil || len(out.Content) == 0 || out.Content[0].Text != "contents of x" {
+		t.Fatalf("call during list_changed = %+v, %+v", resp, out)
+	}
+	if !tc.waitNote("notifications/tools/list_changed") {
+		t.Fatal("client did not receive list_changed after upstream refresh")
+	}
+	if !hasTool(listTools(t, tc), "read_file") {
+		t.Fatal("tool vanished after refresh")
+	}
+}
+
+func TestGatewayMiscMethods(t *testing.T) {
+	cfg := config.New()
+	cfg.Servers = map[string]config.Server{"fixture": {Command: fixtureBin}}
+	cfg.Sandbox.Disabled = true
+	cfg.Lockfile = filepath.Join(t.TempDir(), "mcpslim.lock")
+	tc, stop := startGateway(t, cfg)
+	defer stop()
+	initialize(t, tc)
+
+	for _, method := range []string{"ping", "resources/list", "prompts/list", "shutdown"} {
+		resp, err := tc.request(method, map[string]any{})
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		if resp.Error != nil {
+			t.Fatalf("%s error: %v", method, resp.Error)
+		}
+	}
+	resp, err := tc.request("no/such/method", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error == nil || resp.Error.Code != mcp.CodeMethodNotFound {
+		t.Fatalf("unknown method response = %+v", resp)
+	}
+	resp, err = tc.request("tools/call", map[string]any{"name": []int{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error == nil {
+		t.Fatalf("invalid tools/call params did not error")
+	}
+}
+
+func TestPrefixWriter(t *testing.T) {
+	var buf strings.Builder
+	w := &prefixWriter{w: &buf, prefix: "p: "}
+	n, err := w.Write([]byte("one\ntwo\n"))
+	if err != nil || n != len("one\ntwo\n") {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+	if buf.String() != "p: one\np: two\n" {
+		t.Fatalf("output = %q", buf.String())
+	}
+	if _, err := (&prefixWriter{w: failingWriter{}, prefix: "x: "}).Write([]byte("a")); err == nil {
+		t.Fatal("expected write error")
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
 
 func requireUniqueNames(t *testing.T, tools []mcp.Tool) {
 	t.Helper()

@@ -379,10 +379,10 @@ func mergePin(mem, disk *Pin) *Pin {
 		return clonePin(mem)
 	case mem.SHA256 == "" && mem.Pending != "":
 		return &Pin{SHA256: disk.SHA256, Pending: mem.Pending, ApprovedAt: disk.ApprovedAt}
-	case mem.ApprovedAt >= disk.ApprovedAt && mem.SHA256 != "":
-		return clonePin(mem)
 	case disk.SHA256 == "" && disk.Pending != "":
 		return &Pin{SHA256: mem.SHA256, Pending: disk.Pending, ApprovedAt: mem.ApprovedAt}
+	case mem.ApprovedAt >= disk.ApprovedAt && mem.SHA256 != "":
+		return clonePin(mem)
 	default:
 		return clonePin(disk)
 	}

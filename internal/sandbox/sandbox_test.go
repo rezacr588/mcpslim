@@ -82,6 +82,82 @@ func TestBubblewrapMasksCredentialsAndEnvFiles(t *testing.T) {
 	}
 }
 
+func TestBackendReportsThisHost(t *testing.T) {
+	mode, err := Backend()
+	switch runtime.GOOS {
+	case "darwin":
+		if _, statErr := os.Stat("/usr/bin/sandbox-exec"); statErr != nil {
+			if err == nil || !strings.Contains(err.Error(), "requires Seatbelt") {
+				t.Fatalf("Backend = %q, %v", mode, err)
+			}
+			return
+		}
+		if err != nil || mode != "seatbelt" {
+			t.Fatalf("Backend = %q, %v; want seatbelt", mode, err)
+		}
+	case "linux":
+		if _, lookErr := exec.LookPath("bwrap"); lookErr != nil {
+			if err == nil || !strings.Contains(err.Error(), "requires bubblewrap") {
+				t.Fatalf("Backend = %q, %v", mode, err)
+			}
+			return
+		}
+		if err != nil || mode != "bubblewrap" {
+			t.Fatalf("Backend = %q, %v; want bubblewrap", mode, err)
+		}
+	default:
+		if err == nil || !strings.Contains(err.Error(), "unavailable") {
+			t.Fatalf("Backend = %q, %v", mode, err)
+		}
+	}
+}
+
+func TestWrapPlatformBackend(t *testing.T) {
+	home, workspace := t.TempDir(), t.TempDir()
+	if _, _, err := Wrap(nil, Policy{Enabled: true}); err == nil {
+		t.Fatal("Wrap accepted an empty command")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
+			t.Skip("sandbox-exec unavailable")
+		}
+		argv, mode, err := Wrap([]string{"echo", "hi"}, Policy{Enabled: true, Workspace: workspace, Home: home})
+		if err != nil || mode != "seatbelt" {
+			t.Fatalf("Wrap = %v, %q, %v", argv, mode, err)
+		}
+		if len(argv) != 5 || argv[0] != "/usr/bin/sandbox-exec" || argv[1] != "-p" || argv[3] != "echo" {
+			t.Fatalf("argv = %v", argv)
+		}
+	case "linux":
+		dir := t.TempDir()
+		exe := filepath.Join(dir, "bwrap")
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		argv, mode, err := Wrap([]string{"echo"}, Policy{Enabled: true, Workspace: workspace, Home: home})
+		if err != nil || mode != "bubblewrap" {
+			t.Fatalf("Wrap = %v, %q, %v", argv, mode, err)
+		}
+		if len(argv) == 0 || argv[0] != exe {
+			t.Fatalf("argv[0] = %v, want %s", argv, exe)
+		}
+	default:
+		t.Skip("unsupported OS")
+	}
+}
+
+func TestProfileWithoutHomeOrWorkspace(t *testing.T) {
+	if paths := DefaultDenyPaths(""); paths != nil {
+		t.Fatalf("DefaultDenyPaths(\"\") = %v", paths)
+	}
+	profile := Profile(Policy{Enabled: true})
+	if !strings.Contains(profile, "(allow default)") || strings.Contains(profile, "file-read*") {
+		t.Fatalf("minimal profile = %s", profile)
+	}
+}
+
 func TestSeatbeltEnforcement(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Seatbelt is macOS only")

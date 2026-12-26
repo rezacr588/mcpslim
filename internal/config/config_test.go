@@ -23,6 +23,94 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Lockfile != "mcpslim.lock" {
 		t.Errorf("lockfile = %q", cfg.Lockfile)
 	}
+	if cfg.SchemaVersion != LatestSchemaVersion {
+		t.Errorf("schemaVersion = %d, want %d", cfg.SchemaVersion, LatestSchemaVersion)
+	}
+}
+
+func TestConfigValidation(t *testing.T) {
+	validServer := `"servers":{"fixture":{"command":"npx","args":["-y","pkg"]}}`
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"unknown top-level field", `{"bogus":true,` + validServer + `}`, `unknown field "bogus"`},
+		{"unknown nested field", `{"servers":{"fixture":{"command":"npx","nope":1}}}`, `unknown field "nope"`},
+		{"negative topK", `{"router":{"topK":-1},` + validServer + `}`, "router.topK"},
+		{"topK above maximum", `{"router":{"topK":21},` + validServer + `}`, "router.topK"},
+		{"empty command", `{"servers":{"fixture":{"command":"  "}}}`, "servers.fixture: command must not be empty"},
+		{"bad passEnv", `{"servers":{"fixture":{"command":"npx","passEnv":["BAD=NAME"]}}}`, "passEnv: invalid variable name"},
+		{"empty env value key", `{"servers":{"fixture":{"command":"npx","env":{"":"value"}}}}`, "env: invalid variable name"},
+		{"unsupported schemaVersion", `{"schemaVersion":2,` + validServer + `}`, "schemaVersion: unsupported version 2"},
+		{"trailing data", `{` + validServer + `}{"extra":1}`, "trailing data"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want substring %q", err, tc.want)
+			}
+			if !strings.Contains(err.Error(), "config "+path) {
+				t.Fatalf("error does not name config path: %v", err)
+			}
+		})
+	}
+}
+
+func TestPathHelpers(t *testing.T) {
+	if got := DefaultPath(); !strings.HasSuffix(got, filepath.Join("mcpslim", "config.json")) {
+		t.Fatalf("DefaultPath = %q", got)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"servers":{"a":{"command":"x"}},"lockfile":"custom.lock"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Dir() != dir {
+		t.Fatalf("Dir = %q, want %q", cfg.Dir(), dir)
+	}
+	if got := cfg.LockPath(); got != filepath.Join(dir, "custom.lock") {
+		t.Fatalf("LockPath = %q", got)
+	}
+	abs := filepath.Join(t.TempDir(), "abs.lock")
+	cfg.Lockfile = abs
+	if got := cfg.LockPath(); got != abs {
+		t.Fatalf("absolute LockPath = %q", got)
+	}
+}
+
+func TestValidationDirect(t *testing.T) {
+	cfg := New()
+	cfg.Lockfile = ""
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "lockfile") {
+		t.Fatalf("empty lockfile error = %v", err)
+	}
+	cfg = New()
+	cfg.Servers["ok"] = Server{Command: "x"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+	cfg.Router.TopK = 21
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("accepted router.topK above 20")
+	}
+}
+
+func TestSaveRejectsInvalidConfig(t *testing.T) {
+	cfg := New()
+	cfg.Servers["bad"] = Server{Command: ""}
+	if err := cfg.Save(filepath.Join(t.TempDir(), "cfg.json")); err == nil {
+		t.Fatal("Save accepted a server without a command")
+	}
 }
 
 func TestLoadExplicitHydrateFalse(t *testing.T) {

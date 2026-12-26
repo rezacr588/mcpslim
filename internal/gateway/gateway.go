@@ -74,15 +74,19 @@ type upstream struct {
 	cmd   *exec.Cmd
 	stdin io.Closer
 
-	mu      sync.Mutex
-	tools   []mcp.Tool
-	blocked map[string]string // upstream name -> reason
+	refreshMu sync.Mutex
+	mu        sync.Mutex
+	tools     []mcp.Tool
+	blocked   map[string]string // upstream name -> reason
 }
 
 // Serve runs the gateway until the client disconnects or ctx is cancelled.
 func Serve(ctx context.Context, opts Options) error {
 	if opts.Log == nil {
 		opts.Log = os.Stderr
+	}
+	if err := opts.Config.Validate(); err != nil {
+		return err
 	}
 	g := &Gateway{
 		cfg:       opts.Config,
@@ -154,11 +158,16 @@ func (g *Gateway) startServer(ctx context.Context, name string, sc config.Server
 	conn := mcp.NewConn(stdout, stdin)
 	up := &upstream{name: name, conn: conn, cmd: cmd, stdin: stdin, blocked: map[string]string{}}
 	conn.SetNotificationHandler(func(msg *mcp.Message) {
-		if msg.Method == "notifications/tools/list_changed" {
+		if msg.Method != "notifications/tools/list_changed" {
+			return
+		}
+		// Refresh sends tools/list on the same connection. Run it off the
+		// connection read loop so its response can be read.
+		go func() {
 			if err := g.refresh(ctx, up); err != nil {
 				_, _ = fmt.Fprintf(g.log, "mcpslim: %s: refresh failed: %v\n", name, err)
 			}
-		}
+		}()
 	})
 
 	initCtx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -488,6 +497,8 @@ func namespaced(id toolID) string {
 }
 
 func (g *Gateway) refresh(ctx context.Context, up *upstream) error {
+	up.refreshMu.Lock()
+	defer up.refreshMu.Unlock()
 	refreshCtx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 	tools, err := up.conn.ListTools(refreshCtx)

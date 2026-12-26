@@ -161,6 +161,7 @@ own deferral settings and which tools the session loads.
 | `mcpslim init [--write]` | Discover and rewrite client configs |
 | `mcpslim init restore <backup-file>` | Restore a client config from a backup |
 | `mcpslim approve` | Accept a pinned schema change |
+| `mcpslim doctor` | Check config, lockfile and sandbox readiness |
 | `mcpslim version` | Build information |
 
 ### Flags

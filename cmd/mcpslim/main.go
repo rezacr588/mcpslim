@@ -17,6 +17,7 @@ import (
 	"github.com/rezacr588/mcpslim/internal/config"
 	"github.com/rezacr588/mcpslim/internal/gateway"
 	"github.com/rezacr588/mcpslim/internal/lockfile"
+	"github.com/rezacr588/mcpslim/internal/sandbox"
 )
 
 // Set by GoReleaser via -ldflags.
@@ -36,6 +37,7 @@ Commands:
   serve     Serve every configured upstream on stdio
   init      Discover, migrate, or restore MCP client configs
   approve   Accept a tool-schema change recorded in mcpslim.lock
+  doctor    Check config, lockfile and sandbox readiness
   version   Print version, commit and build date
   help      Print this help
 
@@ -67,6 +69,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		return cmdInit(args[1:], stdout, stderr)
 	case "approve":
 		return cmdApprove(args[1:], stdout, stderr)
+	case "doctor":
+		return cmdDoctor(args[1:], stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "mcpslim: unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -101,6 +105,10 @@ func cmdServe(args []string, stderr *os.File) int {
 	var servers serverFlags
 	fs.Var(&servers, "server", "upstream as name=command (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *topK < 0 || *topK > 20 {
+		_, _ = fmt.Fprintf(stderr, "mcpslim: --top-k must be between 1 and 20\n")
 		return 2
 	}
 
@@ -172,6 +180,10 @@ func cmdWrap(args []string, stderr *os.File) int {
 		_, _ = fmt.Fprintln(stderr, "usage: mcpslim wrap [flags] -- <command> [args...]")
 		return 2
 	}
+	if *topK < 1 || *topK > 20 {
+		_, _ = fmt.Fprintln(stderr, "mcpslim: --top-k must be between 1 and 20")
+		return 2
+	}
 
 	cfg := config.New()
 	cfg.Servers = map[string]config.Server{
@@ -181,8 +193,10 @@ func cmdWrap(args []string, stderr *os.File) int {
 	cfg.Sandbox.Disabled = *noSandbox
 	cfg.Sandbox.DenyNetwork = *denyNetwork
 	cfg.Router.AllTools = *allTools
-	if *topK > 0 {
-		cfg.Router.TopK = *topK
+	cfg.Router.TopK = *topK
+	if err := cfg.Validate(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "mcpslim: %v\n", err)
+		return 2
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -340,5 +354,91 @@ func cmdApprove(args []string, stdout, stderr *os.File) int {
 		return 1
 	}
 	_, _ = fmt.Fprintf(stdout, "Approved %d schema change(s) in %s\n", n, path)
+	return 0
+}
+
+func cmdDoctor(args []string, stdout, stderr *os.File) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", config.DefaultPath(), "config file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: mcpslim doctor [--config <file>]")
+		return 2
+	}
+
+	failures := 0
+	var cfg *config.Config
+	if _, err := os.Stat(*cfgPath); errors.Is(err, os.ErrNotExist) {
+		_, _ = fmt.Fprintf(stdout, "config: %s — FAIL: not found (run mcpslim init or pass --config)\n", *cfgPath)
+		failures++
+	} else if err != nil {
+		_, _ = fmt.Fprintf(stdout, "config: %s — FAIL: %v\n", *cfgPath, err)
+		failures++
+	} else {
+		loaded, err := config.Load(*cfgPath)
+		switch {
+		case err != nil:
+			_, _ = fmt.Fprintf(stdout, "config: %s — FAIL: %v\n", *cfgPath, err)
+			failures++
+		case len(loaded.Servers) == 0:
+			_, _ = fmt.Fprintf(stdout, "config: %s — FAIL: no servers configured\n", *cfgPath)
+			failures++
+			cfg = loaded
+		default:
+			_, _ = fmt.Fprintf(stdout, "config: %s — ok (%d server(s), schema v%d)\n", *cfgPath, len(loaded.Servers), loaded.SchemaVersion)
+			cfg = loaded
+		}
+	}
+
+	if cfg != nil {
+		lockPath := cfg.LockPath()
+		lock, err := lockfile.Load(lockPath)
+		switch {
+		case err != nil:
+			_, _ = fmt.Fprintf(stdout, "lockfile: %s — FAIL: %v\n", lockPath, err)
+			failures++
+		case len(lock.Pending()) > 0:
+			pending := lock.Pending()
+			_, _ = fmt.Fprintf(stdout, "lockfile: %s — ACTION NEEDED: v%d, %d pending change(s) (first: %s/%s); run mcpslim approve\n",
+				lockPath, lock.Version, len(pending), pending[0].Server, pending[0].Tool)
+			failures++
+		default:
+			pinned := 0
+			for _, server := range lock.Servers {
+				if server == nil {
+					continue
+				}
+				for _, pin := range server.Tools {
+					if pin != nil && pin.SHA256 != "" {
+						pinned++
+					}
+				}
+			}
+			_, _ = fmt.Fprintf(stdout, "lockfile: %s — ok (v%d, %d pinned tool(s), 0 pending)\n", lockPath, lock.Version, pinned)
+		}
+	}
+
+	mode, backendErr := sandbox.Backend()
+	disabled := cfg != nil && cfg.Sandbox.Disabled
+	switch {
+	case disabled:
+		if backendErr != nil {
+			_, _ = fmt.Fprintf(stdout, "sandbox: disabled in config (backend unavailable: %v)\n", backendErr)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "sandbox: disabled in config (backend %s available)\n", mode)
+		}
+	case backendErr != nil:
+		_, _ = fmt.Fprintf(stdout, "sandbox: FAIL: %v\n", backendErr)
+		failures++
+	default:
+		_, _ = fmt.Fprintf(stdout, "sandbox: %s — ready\n", mode)
+	}
+
+	if failures > 0 {
+		return 1
+	}
 	return 0
 }
