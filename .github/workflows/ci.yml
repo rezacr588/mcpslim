@@ -16,8 +16,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.23.x"
           cache: true
@@ -34,11 +34,26 @@ jobs:
       - run: go test -race -coverprofile=coverage.out ./...
       - run: go tool cover -func=coverage.out | tail -1
 
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.23.x"
+          cache: true
+      - name: fuzz smoke
+        run: |
+          go test ./internal/mcp -run=^$ -fuzz=FuzzReadMessage -fuzztime=20s
+          go test ./internal/mcp -run=^$ -fuzz=FuzzToolJSON -fuzztime=20s
+          go test ./internal/lockfile -run=^$ -fuzz=FuzzDecode -fuzztime=20s
+          go test ./internal/config -run=^$ -fuzz=FuzzDecodeConfig -fuzztime=20s
+
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.23.x"
       - name: cross-compile
