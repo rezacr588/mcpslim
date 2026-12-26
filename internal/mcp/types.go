@@ -1,12 +1,83 @@
 package mcp
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // Tool is an MCP tool definition as returned by tools/list.
+// Known fields are typed for routing and hashing; every other field (title,
+// annotations, outputSchema, _meta, future revisions) is preserved in Extra
+// so it reaches the client and participates in schema pins unchanged.
 type Tool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	Name        string                     `json:"name"`
+	Description string                     `json:"description,omitempty"`
+	InputSchema json.RawMessage            `json:"inputSchema,omitempty"`
+	Extra       map[string]json.RawMessage `json:"-"`
+}
+
+var reservedToolFields = map[string]bool{
+	"name":        true,
+	"description": true,
+	"inputSchema": true,
+}
+
+// UnmarshalJSON captures the known fields and keeps every other field raw.
+func (t *Tool) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	var out Tool
+	if raw, ok := fields["name"]; ok {
+		if err := json.Unmarshal(raw, &out.Name); err != nil {
+			return fmt.Errorf("tool name: %w", err)
+		}
+		delete(fields, "name")
+	}
+	if raw, ok := fields["description"]; ok {
+		if err := json.Unmarshal(raw, &out.Description); err != nil {
+			return fmt.Errorf("tool %q description: %w", out.Name, err)
+		}
+		delete(fields, "description")
+	}
+	if raw, ok := fields["inputSchema"]; ok {
+		out.InputSchema = raw
+		delete(fields, "inputSchema")
+	}
+	if len(fields) > 0 {
+		out.Extra = fields
+	}
+	*t = out
+	return nil
+}
+
+// MarshalJSON emits the known and extra fields together. Map marshalling sorts
+// keys, so the output is deterministic.
+func (t Tool) MarshalJSON() ([]byte, error) {
+	fields := make(map[string]json.RawMessage, len(t.Extra)+3)
+	for key, raw := range t.Extra {
+		if reservedToolFields[key] || len(raw) == 0 {
+			continue
+		}
+		fields[key] = raw
+	}
+	name, err := json.Marshal(t.Name)
+	if err != nil {
+		return nil, err
+	}
+	fields["name"] = name
+	if t.Description != "" {
+		desc, err := json.Marshal(t.Description)
+		if err != nil {
+			return nil, err
+		}
+		fields["description"] = desc
+	}
+	if len(t.InputSchema) > 0 {
+		fields["inputSchema"] = t.InputSchema
+	}
+	return json.Marshal(fields)
 }
 
 // ServerInfo identifies an MCP implementation.
