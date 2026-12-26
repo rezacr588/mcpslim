@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -157,10 +156,6 @@ func TestVerifyDiscoveryErrors(t *testing.T) {
 		t.Fatalf("search error = %v", err)
 	}
 }
-
-type errReader struct{}
-
-func (errReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
 
 func TestSessionReportsFailure(t *testing.T) {
 	d := demo{binary: "/nonexistent", lock: t.TempDir() + "/lock"}
