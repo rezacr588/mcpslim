@@ -31,16 +31,16 @@ On Linux it requires `bwrap` and working user namespaces.
 
 ## Status
 
-Alpha (`v0.1.x`). The gateway supports tools from local stdio MCP servers.
+Alpha (`v0.2.x`). The gateway supports tools from local stdio MCP servers.
 
 ## Install
 
 Download a prebuilt binary for macOS or Linux (arm64 or amd64) from the
-[v0.1.1 release](https://github.com/rezacr588/mcpslim/releases/tag/v0.1.1).
+[v0.2.0 release](https://github.com/rezacr588/mcpslim/releases/tag/v0.2.0).
 Each archive has an entry in `checksums.txt`. You can also install with Go 1.23+.
 
 ```bash
-go install github.com/rezacr588/mcpslim/cmd/mcpslim@v0.1.1
+go install github.com/rezacr588/mcpslim/cmd/mcpslim@v0.2.0
 ```
 
 You can also build from a source checkout.
