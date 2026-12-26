@@ -12,8 +12,9 @@ servers. It loads tool schemas on demand and sandboxes the servers it spawns.
   schemas mid-session.
 - **Restrict local server processes.** Run stdio servers with macOS Seatbelt
   or Linux bubblewrap to protect selected credential paths.
-- **Review changed tool definitions.** `mcpslim.lock` pins each tool's name,
-  description and input schema by hash and blocks changes until approved.
+- **Review changed tool definitions.** `mcpslim.lock` pins each tool's full
+  definition (name, title, description, input schema, annotations, output schema
+  and `_meta`) by hash and blocks changes until approved.
 
 ## Try the demo
 
@@ -148,7 +149,7 @@ server.
 
 `go test -v ./internal/gateway -run '^TestSchemaTokenReduction$'` compares
 initial catalog JSON with 30 fixture tools. The catalog decreases from
-12,813 bytes to 439 bytes (96.6%). Model-token use depends on the client, its
+13,046 bytes to 439 bytes (96.6%). Model-token use depends on the client, its
 own deferral settings and which tools the session loads.
 
 ### Commands

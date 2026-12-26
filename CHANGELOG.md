@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Give every exposed tool a unique global name across servers, with deterministic
+  namespacing for collisions (including names that collide with a literal
+  `server__tool` or `search_tools`), and route `tools/call` and `search_tools`
+  to the owning upstream.
+- Preserve the complete tool definition (`title`, `annotations`, `outputSchema`,
+  `_meta` and unknown fields) when listing tools and when computing schema pins.
+
+### Changed
+
+- Lockfile format **v2** hashes the complete tool definition. Version 1
+  lockfiles are read, backed up to `<lockfile>.v1`, and upgraded without false
+  drift when the legacy known-field hash still matches.
+- New tools on an already pinned server are blocked as pending until
+  `mcpslim approve`; removed tools are pruned.
+- Lockfile saves take an exclusive `flock` and merge concurrent changes, so
+  parallel sessions keep each other's pins and approvals.
+- Lockfile loader rejects unsupported format versions.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

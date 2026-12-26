@@ -3,6 +3,8 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +38,19 @@ type Options struct {
 	Log     io.Writer
 }
 
+// toolID identifies one tool on one upstream server. It is independent of
+// the client-facing name, which can change when another server starts or
+// refreshes.
+type toolID struct {
+	server string
+	tool   string
+}
+
+type toolRef struct {
+	up       *upstream
+	original string
+}
+
 // Gateway multiplexes MCP servers behind one client connection.
 type Gateway struct {
 	cfg     *config.Config
@@ -47,9 +62,10 @@ type Gateway struct {
 	mu        sync.Mutex
 	lockMu    sync.Mutex
 	servers   []*upstream
-	byExposed map[string]*upstream
+	byExposed map[string]toolRef
+	reverse   map[toolID]string
 	index     *router.Index
-	hydrated  map[string]bool
+	hydrated  map[toolID]bool
 }
 
 type upstream struct {
@@ -60,7 +76,6 @@ type upstream struct {
 
 	mu      sync.Mutex
 	tools   []mcp.Tool
-	exposed map[string]string // exposed name -> upstream name
 	blocked map[string]string // upstream name -> reason
 }
 
@@ -74,8 +89,9 @@ func Serve(ctx context.Context, opts Options) error {
 		version:   opts.Version,
 		out:       mcp.NewWriter(opts.Out),
 		log:       opts.Log,
-		byExposed: map[string]*upstream{},
-		hydrated:  map[string]bool{},
+		byExposed: map[string]toolRef{},
+		reverse:   map[toolID]string{},
+		hydrated:  map[toolID]bool{},
 	}
 	lock, err := lockfile.Load(opts.Config.LockPath())
 	if err != nil {
@@ -136,7 +152,7 @@ func (g *Gateway) startServer(ctx context.Context, name string, sc config.Server
 	}
 
 	conn := mcp.NewConn(stdout, stdin)
-	up := &upstream{name: name, conn: conn, cmd: cmd, stdin: stdin, exposed: map[string]string{}, blocked: map[string]string{}}
+	up := &upstream{name: name, conn: conn, cmd: cmd, stdin: stdin, blocked: map[string]string{}}
 	conn.SetNotificationHandler(func(msg *mcp.Message) {
 		if msg.Method == "notifications/tools/list_changed" {
 			if err := g.refresh(ctx, up); err != nil {
@@ -161,10 +177,8 @@ func (g *Gateway) startServer(ctx context.Context, name string, sc config.Server
 		_ = cmd.Process.Kill()
 		return err
 	}
-	if changed {
-		if err := g.saveLock(); err != nil {
-			_, _ = fmt.Fprintf(g.log, "mcpslim: warning: could not write lockfile: %v\n", err)
-		}
+	if err := g.saveLockIfNeeded(changed); err != nil {
+		_, _ = fmt.Fprintf(g.log, "mcpslim: warning: could not write lockfile: %v\n", err)
 	}
 	up.setTools(tools)
 	for _, d := range drift {
@@ -265,15 +279,12 @@ func (g *Gateway) callTool(ctx context.Context, req *mcp.Message) *mcp.Message {
 	}
 
 	g.mu.Lock()
-	up := g.byExposed[p.Name]
+	ref, ok := g.byExposed[p.Name]
 	g.mu.Unlock()
-	if up == nil {
+	if !ok {
 		return mcp.NewError(req.ID, mcp.CodeInvalidParams, "unknown tool: "+p.Name)
 	}
-	original := up.exposedName(p.Name)
-	if original == "" {
-		return mcp.NewError(req.ID, mcp.CodeInvalidParams, "unknown tool: "+p.Name)
-	}
+	up, original := ref.up, ref.original
 	if reason := up.blockedReason(original); reason != "" {
 		return mcp.NewError(req.ID, mcp.CodeInvalidParams, fmt.Sprintf("tool %s is blocked: %s", p.Name, reason))
 	}
@@ -327,19 +338,16 @@ func (g *Gateway) search(req *mcp.Message) *mcp.Message {
 	infos := make([]hitInfo, 0, len(hits))
 	added := false
 	for _, h := range hits {
-		up := g.byExposed[h.ID]
-		if up == nil {
+		ref, ok := g.byExposed[h.ID]
+		if !ok {
 			continue
 		}
-		original := up.exposedName(h.ID)
-		if original == "" {
-			continue
-		}
-		if g.cfg.Router.HydrateEnabled() && !g.hydrated[h.ID] {
-			g.hydrated[h.ID] = true
+		id := toolID{server: ref.up.name, tool: ref.original}
+		if g.cfg.Router.HydrateEnabled() && !g.hydrated[id] {
+			g.hydrated[id] = true
 			added = true
 		}
-		infos = append(infos, hitInfo{exposed: h.ID, server: up.name, desc: up.description(original)})
+		infos = append(infos, hitInfo{exposed: h.ID, server: ref.up.name, desc: ref.up.description(ref.original)})
 	}
 	g.mu.Unlock()
 
@@ -378,14 +386,16 @@ func (g *Gateway) visibleTools() []mcp.Tool {
 	firstUpstream := len(tools)
 	for _, up := range g.servers {
 		for _, tool := range up.snapshot() {
-			exposed := up.exposedFor(tool.Name)
-			if exposed == "" || (!g.cfg.Router.AllTools && !g.hydrated[exposed]) {
+			id := toolID{server: up.name, tool: tool.Name}
+			exposed := g.reverse[id]
+			if exposed == "" || (!g.cfg.Router.AllTools && !g.hydrated[id]) {
 				continue
 			}
 			if up.blockedReason(tool.Name) != "" {
 				continue
 			}
-			tools = append(tools, mcp.Tool{Name: exposed, Description: tool.Description, InputSchema: tool.InputSchema})
+			tool.Name = exposed
+			tools = append(tools, tool)
 		}
 	}
 	upstreamTools := tools[firstUpstream:]
@@ -397,14 +407,18 @@ func (g *Gateway) rebuildIndex() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	ix := router.New()
-	g.byExposed = map[string]*upstream{}
+	g.byExposed = map[string]toolRef{}
+	g.reverse = map[toolID]string{}
+	names := assignExposedNames(g.servers)
 	for _, up := range g.servers {
 		for _, tool := range up.snapshot() {
-			exposed := up.exposedFor(tool.Name)
+			id := toolID{server: up.name, tool: tool.Name}
+			exposed := names[id]
 			if exposed == "" {
 				continue
 			}
-			g.byExposed[exposed] = up
+			g.reverse[id] = exposed
+			g.byExposed[exposed] = toolRef{up: up, original: tool.Name}
 			if up.blockedReason(tool.Name) != "" {
 				continue
 			}
@@ -412,6 +426,65 @@ func (g *Gateway) rebuildIndex() {
 		}
 	}
 	g.index = ix
+}
+
+// assignExposedNames gives every tool across every server a unique,
+// deterministic client-facing name. Unique tool names stay bare; collisions
+// (across or within servers) are namespaced as server__tool, and any
+// remaining conflict - including with a literal tool name or search_tools -
+// gets a stable hash suffix. Sorted iteration makes the result independent of
+// map order and server start order.
+func assignExposedNames(servers []*upstream) map[toolID]string {
+	type item struct {
+		id   toolID
+		bare string
+	}
+	counts := map[string]int{}
+	var items []item
+	seen := map[toolID]bool{}
+	for _, up := range servers {
+		for _, tool := range up.snapshot() {
+			id := toolID{server: up.name, tool: tool.Name}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			counts[tool.Name]++
+			items = append(items, item{id: id, bare: tool.Name})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].id.server == items[j].id.server {
+			return items[i].id.tool < items[j].id.tool
+		}
+		return items[i].id.server < items[j].id.server
+	})
+	taken := map[string]bool{searchToolName: true}
+	names := make(map[toolID]string, len(items))
+	for _, it := range items {
+		candidate := it.bare
+		if candidate == "" {
+			candidate = it.id.server + "__"
+		}
+		if counts[it.bare] > 1 || taken[candidate] {
+			candidate = namespaced(it.id)
+			if taken[candidate] {
+				sum := sha256.Sum256([]byte(it.id.server + "\x00" + it.id.tool))
+				suffix := hex.EncodeToString(sum[:4])
+				candidate = namespaced(it.id) + "__" + suffix
+				for n := 2; taken[candidate]; n++ {
+					candidate = namespaced(it.id) + "__" + suffix + fmt.Sprintf("_%d", n)
+				}
+			}
+		}
+		taken[candidate] = true
+		names[it.id] = candidate
+	}
+	return names
+}
+
+func namespaced(id toolID) string {
+	return id.server + "__" + id.tool
 }
 
 func (g *Gateway) refresh(ctx context.Context, up *upstream) error {
@@ -425,10 +498,8 @@ func (g *Gateway) refresh(ctx context.Context, up *upstream) error {
 	if err != nil {
 		return err
 	}
-	if changed {
-		if err := g.saveLock(); err != nil {
-			_, _ = fmt.Fprintf(g.log, "mcpslim: warning: could not write lockfile: %v\n", err)
-		}
+	if err := g.saveLockIfNeeded(changed); err != nil {
+		_, _ = fmt.Fprintf(g.log, "mcpslim: warning: could not write lockfile: %v\n", err)
 	}
 	up.setTools(tools)
 	for _, d := range drift {
@@ -451,6 +522,15 @@ func (g *Gateway) checkLock(server string, tools []mcp.Tool) ([]lockfile.Drift, 
 func (g *Gateway) saveLock() error {
 	g.lockMu.Lock()
 	defer g.lockMu.Unlock()
+	return g.lock.Save()
+}
+
+func (g *Gateway) saveLockIfNeeded(changed bool) error {
+	g.lockMu.Lock()
+	defer g.lockMu.Unlock()
+	if !changed && !g.lock.NeedsSave() {
+		return nil
+	}
 	return g.lock.Save()
 }
 
@@ -524,20 +604,17 @@ func (p *prefixWriter) Write(b []byte) (int, error) {
 func (u *upstream) setTools(tools []mcp.Tool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.tools = tools
-	counts := map[string]int{}
-	for _, t := range tools {
-		counts[t.Name]++
-	}
-	u.exposed = map[string]string{}
-	u.blocked = map[string]string{}
-	for _, t := range tools {
-		if counts[t.Name] > 1 {
-			u.exposed[u.name+"__"+t.Name] = t.Name
-		} else {
-			u.exposed[t.Name] = t.Name
+	seen := make(map[string]bool, len(tools))
+	unique := make([]mcp.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if seen[tool.Name] {
+			continue
 		}
+		seen[tool.Name] = true
+		unique = append(unique, tool)
 	}
+	u.tools = unique
+	u.blocked = map[string]string{}
 }
 
 func (u *upstream) snapshot() []mcp.Tool {
@@ -546,23 +623,6 @@ func (u *upstream) snapshot() []mcp.Tool {
 	out := make([]mcp.Tool, len(u.tools))
 	copy(out, u.tools)
 	return out
-}
-
-func (u *upstream) exposedName(exposed string) string {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.exposed[exposed]
-}
-
-func (u *upstream) exposedFor(original string) string {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	for exposed, name := range u.exposed {
-		if name == original {
-			return exposed
-		}
-	}
-	return ""
 }
 
 func (u *upstream) block(tool, reason string) {

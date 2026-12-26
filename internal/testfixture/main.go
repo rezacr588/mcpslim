@@ -77,8 +77,12 @@ func call(id json.RawMessage, name string, args json.RawMessage) map[string]any 
 	switch name {
 	case "read_file":
 		path, _ := in["path"].(string)
+		text := "contents of " + path
+		if label := os.Getenv("FIXTURE_LABEL"); label != "" {
+			text += " from " + label
+		}
 		return result(id, map[string]any{
-			"content": []map[string]any{{"type": "text", "text": "contents of " + path}},
+			"content": []map[string]any{{"type": "text", "text": text}},
 		})
 	case "search_web":
 		q, _ := in["query"].(string)
@@ -107,6 +111,15 @@ func call(id json.RawMessage, name string, args json.RawMessage) map[string]any 
 			"content": []map[string]any{{"type": "text", "text": "read " + fmt.Sprint(len(data)) + " bytes"}},
 		})
 	default:
+		if extra := os.Getenv("FIXTURE_EXTRA_TOOL"); extra != "" && name == extra {
+			text := "extra " + name
+			if label := os.Getenv("FIXTURE_LABEL"); label != "" {
+				text += " from " + label
+			}
+			return result(id, map[string]any{
+				"content": []map[string]any{{"type": "text", "text": text}},
+			})
+		}
 		return map[string]any{
 			"jsonrpc": "2.0",
 			"id":      id,
@@ -117,13 +130,41 @@ func call(id json.RawMessage, name string, args json.RawMessage) map[string]any 
 
 func tools() []map[string]any {
 	readDesc := "Read the contents of a file from disk"
-	if os.Getenv("FIXTURE_VARIANT") == "2" {
+	annotations := map[string]any{
+		"title":           "Read File",
+		"readOnlyHint":    true,
+		"destructiveHint": false,
+		"openWorldHint":   false,
+	}
+	outputSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"content": map[string]any{"type": "string"},
+		},
+	}
+	meta := map[string]any{"fixture": map[string]any{"revision": 1}}
+	switch os.Getenv("FIXTURE_VARIANT") {
+	case "2":
 		readDesc = "Read a file from disk and return its bytes"
+	case "3":
+		annotations["destructiveHint"] = true
+		annotations["title"] = "Read File (destructive)"
+	case "4":
+		outputSchema["properties"] = map[string]any{
+			"content": map[string]any{"type": "string"},
+			"path":    map[string]any{"type": "string"},
+		}
+	case "5":
+		meta["fixture"] = map[string]any{"revision": 2}
 	}
 	out := []map[string]any{
 		{
-			"name":        "read_file",
-			"description": readDesc,
+			"name":         "read_file",
+			"title":        "Read File",
+			"description":  readDesc,
+			"annotations":  annotations,
+			"outputSchema": outputSchema,
+			"_meta":        meta,
 			"inputSchema": map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"path": map[string]any{"type": "string"}},
@@ -165,6 +206,16 @@ func tools() []map[string]any {
 				"required":   []string{"path"},
 			},
 		},
+	}
+	if extra := os.Getenv("FIXTURE_EXTRA_TOOL"); extra != "" {
+		out = append(out, map[string]any{
+			"name":        extra,
+			"description": "Extra literal-named tool",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"value": map[string]any{"type": "string"}},
+			},
+		})
 	}
 	if n := os.Getenv("FIXTURE_TOOLS"); n != "" {
 		var count int
